@@ -23,8 +23,12 @@ QtObject {
   property int refreshSeconds: 300
 
   readonly property string helperPath: decodeURIComponent(Qt.resolvedUrl("logitech_events.py").toString().replace(/^file:\/\//, ""))
-  // Tests point this at a fake helper before the first member joins.
-  property var helperCommand: ["python3", helperPath]
+  // Arch installs Solaar under /usr/lib/python3.*/site-packages, which a PATH
+  // shim (mise, uv, pyenv) misses; -I keeps user site-packages and PYTHON*
+  // variables out. Tests override pythonCommand or helperCommand before the
+  // first member joins.
+  property string pythonCommand: "/usr/bin/python3"
+  property var helperCommand: [pythonCommand, "-I", helperPath]
 
   property var payload: Model.loadingPayload()
   property real lastUpdatedAt: 0

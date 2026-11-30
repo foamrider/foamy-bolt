@@ -196,6 +196,12 @@ class HelperTest(unittest.TestCase):
         environment.start()
         self.addCleanup(environment.stop)
 
+    def make_helper(self, api, emitter, **kwargs):
+        kwargs.setdefault("monitor_factory", lambda: None)
+        helper = EVENTS.Helper(api, emitter, **kwargs)
+        self.addCleanup(helper.close)
+        return helper
+
     def start(self, helper):
         thread = threading.Thread(target=lambda: setattr(self, "rc", helper.run()), daemon=True)
         thread.start()
@@ -203,8 +209,10 @@ class HelperTest(unittest.TestCase):
         # with the process in real use). A snapshot still running after the test
         # would create query.lock while the private runtime dir is removed, or
         # under the real XDG_RUNTIME_DIR once the patch is undone. Cleanups run
-        # last-in first, so this wait comes before both.
+        # last-in first, so stop/join and wait_idle come before helper.close and
+        # the runtime dir cleanup.
         self.addCleanup(self.wait_idle, helper)
+        self.addCleanup(lambda: (helper.stop(), thread.join(5)))
         return thread
 
     def wait_idle(self, helper):
@@ -217,7 +225,9 @@ class HelperTest(unittest.TestCase):
         emitter = FakeEmitter()
         read_fd, write_fd = os.pipe()
         stdin, commands = os.fdopen(read_fd), os.fdopen(write_fd, "w")
-        helper = EVENTS.Helper(poll_only_api(), emitter, stdin=stdin)
+        self.addCleanup(stdin.close)
+        self.addCleanup(commands.close)
+        helper = self.make_helper(poll_only_api(), emitter, stdin=stdin)
         thread = self.start(helper)
         self.assertTrue(emitter.wait(lambda e: len([x for x in e if x["event"] == "status"]) == 1))
         self.assertEqual(emitter.statuses()[0]["payload"]["status"], "absent")
@@ -231,7 +241,7 @@ class HelperTest(unittest.TestCase):
 
     def test_missing_event_api_reports_health_with_detail_but_keeps_snapshots(self):
         emitter = FakeEmitter()
-        helper = EVENTS.Helper(poll_only_api(), emitter)
+        helper = self.make_helper(poll_only_api(), emitter)
         thread = self.start(helper)
         self.assertTrue(emitter.wait(lambda e: any(x["event"] == "health" for x in e)))
         health = next(x for x in emitter.events if x["event"] == "health")
@@ -245,7 +255,7 @@ class HelperTest(unittest.TestCase):
 
     def test_change_bursts_are_coalesced_into_one_snapshot(self):
         emitter = FakeEmitter()
-        helper = EVENTS.Helper(poll_only_api(), emitter)
+        helper = self.make_helper(poll_only_api(), emitter)
         thread = self.start(helper)
         self.assertTrue(emitter.wait(lambda e: len([x for x in e if x["event"] == "status"]) == 1))
         for _ in range(20):
@@ -271,7 +281,7 @@ class HelperTest(unittest.TestCase):
 
         api = poll_only_api()
         api.base.receivers = receivers
-        helper = EVENTS.Helper(api, emitter)
+        helper = self.make_helper(api, emitter)
         thread = self.start(helper)
         self.assertTrue(querying.wait(5), "the first query started")
         helper.request()
@@ -300,7 +310,7 @@ class HelperTest(unittest.TestCase):
 
         api = poll_only_api()
         api.base.receivers = receivers
-        helper = EVENTS.Helper(api, emitter)
+        helper = self.make_helper(api, emitter)
         selects = []
         real_select = EVENTS.select.select
 
@@ -359,7 +369,7 @@ class HelperTest(unittest.TestCase):
         api.events = SimpleNamespace(listener=EventsListener, wireless=0x01)
         emitter = FakeEmitter()
         with unittest.mock.patch.object(EVENTS, "BUSY_LIMIT", 0.3):
-            helper = EVENTS.Helper(api, emitter)
+            helper = self.make_helper(api, emitter)
             thread = self.start(helper)
             self.assertTrue(emitter.wait(lambda e: len([x for x in e if x["event"] == "status"]) >= 1))
             time.sleep(0.5)  # past BUSY_LIMIT since the listener was created
@@ -374,7 +384,7 @@ class HelperTest(unittest.TestCase):
         self.assertEqual(emitter.statuses()[-1]["payload"]["status"], "ok")
 
     def test_borrowed_receivers_are_only_ready_live_listeners(self):
-        helper = EVENTS.Helper(poll_only_api(), FakeEmitter())
+        helper = self.make_helper(poll_only_api(), FakeEmitter())
         ready = SimpleNamespace(ready=True, failed=False, is_alive=lambda: True, receiver="r1", guard="g1")
         starting = SimpleNamespace(ready=False, failed=False, is_alive=lambda: True, receiver="r2", guard="g2")
         failed = SimpleNamespace(ready=True, failed=True, is_alive=lambda: True, receiver="r3", guard="g3")
@@ -399,7 +409,8 @@ class HelperTest(unittest.TestCase):
         # The limit compares the helper's clock with the worker's busy_since
         # (time.monotonic): a skewed clock moves past it without waiting.
         skew = [0.0]
-        helper = EVENTS.Helper(api, emitter, clock=lambda: time.monotonic() + skew[0])
+        helper = self.make_helper(api, emitter, clock=lambda: time.monotonic() + skew[0])
+        read_fd, write_fd = helper.wakeup.read_fd, helper.wakeup.write_fd
         outcome = {}
 
         def run():
@@ -419,9 +430,74 @@ class HelperTest(unittest.TestCase):
         thread.join(5)
         self.assertFalse(thread.is_alive(), "the helper ended")
         self.assertIsInstance(outcome.get("error"), RuntimeError, outcome)
+        self.assertRaises(OSError, os.fstat, read_fd)
+        self.assertRaises(OSError, os.fstat, write_fd)
         busy = [s["payload"] for s in emitter.statuses() if s["payload"]["errors"] == [STATUS.BUSY_ERROR]]
         self.assertEqual(len(busy), 1, f"one timed-out status before the end: {emitter.statuses()}")
         self.assertEqual(busy[0]["status"], "error")
+
+    def test_run_closes_wakeup_pipe_on_teardown(self):
+        emitter = FakeEmitter()
+        helper = EVENTS.Helper(poll_only_api(), emitter, monitor_factory=lambda: None)
+        read_fd, write_fd = helper.wakeup.read_fd, helper.wakeup.write_fd
+        os.fstat(read_fd)
+        os.fstat(write_fd)
+        thread = self.start(helper)
+        self.assertTrue(emitter.wait(lambda e: len([x for x in e if x["event"] == "status"]) == 1))
+        helper.stop()
+        thread.join(5)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(self.rc, 0)
+        self.assertRaises(OSError, os.fstat, read_fd)
+        self.assertRaises(OSError, os.fstat, write_fd)
+        # Late wakeups from daemon threads and repeated closes are safe no-ops.
+        helper.wakeup.set()
+        helper.wakeup.drain()
+        helper.close()
+
+    def test_injected_monitor_drives_hotplug_without_host_pyudev(self):
+        emitter = FakeEmitter()
+        mon_read, mon_write = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
+        self.addCleanup(lambda: os.close(mon_read))
+        self.addCleanup(lambda: os.close(mon_write))
+        pending_events = []
+
+        class FakeMonitor:
+            def fileno(self):
+                return mon_read
+
+            def poll(self, timeout=0):
+                if pending_events:
+                    try:
+                        os.read(mon_read, 64)
+                    except BlockingIOError:
+                        pass
+                    return pending_events.pop(0)
+                return None
+
+        class Receiver:
+            def __iter__(self):
+                return iter(())
+
+            def close(self):
+                pass
+
+        plugged = []
+        api = poll_only_api()
+        api.base.receivers = lambda: list(plugged)
+        api.receiver.create_receiver = lambda _base, _info: Receiver()
+        with unittest.mock.patch.dict(sys.modules, {"pyudev": None}):
+            helper = self.make_helper(api, emitter, monitor_factory=FakeMonitor)
+            thread = self.start(helper)
+            self.assertTrue(emitter.wait(lambda e: len([x for x in e if x["event"] == "status"]) == 1))
+            self.assertEqual(emitter.statuses()[0]["payload"]["status"], "absent")
+            plugged.append(SimpleNamespace(path="/dev/hidraw-hotplug", product_id="C548"))
+            pending_events.append(SimpleNamespace(action="add"))
+            os.write(mon_write, b"1")
+            self.assertTrue(emitter.wait(lambda e: len([x for x in e if x["event"] == "status"]) == 2))
+            self.assertEqual(emitter.statuses()[1]["payload"]["status"], "ok")
+            helper.stop()
+            thread.join(5)
 
 
 # Reads helper stdout lines on stdin and prints what the shell's
@@ -461,6 +537,7 @@ class HelperProcessTest(unittest.TestCase):
         package.mkdir()
         for name, text in files.items():
             (package / name).write_text(text)
+        (Path(directory.name) / "pyudev.py").write_text("raise ImportError('no host udev in tests')\n")
         env = isolated_env(PYTHONPATH=directory.name, XDG_RUNTIME_DIR=directory.name)
         command = [sys.executable, str(HELPER)] if launcher is None else [sys.executable, "-c", launcher, str(HELPER)]
         process = subprocess.Popen(

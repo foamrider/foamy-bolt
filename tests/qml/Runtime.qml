@@ -239,12 +239,15 @@ ShellRoot {
 
   Component.onCompleted: {
     eq(Bolt.BoltService.running, false, "no helper before any bar instance")
+    eq(Bolt.BoltService.pythonCommand, "/usr/bin/python3", "default Python is /usr/bin/python3, not a PATH shim")
+    eq(JSON.stringify(Bolt.BoltService.helperCommand), JSON.stringify(["/usr/bin/python3", "-I", Bolt.BoltService.helperPath]), "default helper command passes -I to /usr/bin/python3")
     if (!shell.full) {
       startFake()
       return
     }
-    // The default command: python3 runs the plugin's logitech_events.py,
-    // which finds the fake, missing Solaar and exits 3.
+    // Point pythonCommand at the isolated /usr/bin/python3 venv so
+    // logitech_events.py runs under -I against the fake, missing Solaar.
+    Bolt.BoltService.pythonCommand = Quickshell.env("FOAMY_BOLT_TEST_PYTHON")
     panels.model = 3
     waitFor(function () {
       var service = Bolt.BoltService
@@ -270,7 +273,7 @@ ShellRoot {
   // The fake helper from here on; in full mode Refresh starts it at once
   // instead of after the 5 minute wait.
   function startFake() {
-    Bolt.BoltService.helperCommand = ["python3", Quickshell.env("FOAMY_BOLT_FAKE_HELPER")]
+    Bolt.BoltService.helperCommand = [Bolt.BoltService.pythonCommand, "-I", Quickshell.env("FOAMY_BOLT_FAKE_HELPER")]
     if (shell.full)
       panels.itemAt(0).refresh(true)
     else
@@ -391,6 +394,15 @@ ShellRoot {
     eq(view.cursorKey, "details", "then Receiver details")
     view.activateRequested()
     eq(first.receiverDetails, true, "Enter unfolds Receiver details")
+    var detailText = FoamyI18n.t("%1 · %2", ["display:none", Bolt.BoltService.payload.receivers[0].productId])
+    var detailLine = shell.findAll(view, function (item) {
+      return item.text === detailText && item.visible
+    })[0]
+    check(detailLine !== undefined, "unfolded receiver detail line is shown")
+    if (detailLine) {
+      eq(detailLine.leftPadding, shell.lang === "ar" ? 0 : FoamyStyle.gapLarge, "receiver detail indents on the reading start (leftPadding)")
+      eq(detailLine.rightPadding, shell.lang === "ar" ? FoamyStyle.gapLarge : 0, "receiver detail indents on the reading start (rightPadding)")
+    }
     shell.keysBorderChecks(view, band)
     eq(view.cursorKey, "solaar", "l moves on to Solaar")
     view.moveRequested(0, 1)
@@ -556,7 +568,7 @@ ShellRoot {
         service.watchdog.triggered()
         eq(service.failures, 2, "watchdog without a run counts nothing")
         eq(service.restartTimer.interval, 60000, "and keeps the backoff")
-        service.helperCommand = ["python3", Quickshell.env("FOAMY_BOLT_FAKE_HELPER")]
+        service.helperCommand = [service.pythonCommand, "-I", Quickshell.env("FOAMY_BOLT_FAKE_HELPER")]
         service.restartTimer.interval = 50
         waitFor(function () {
           return service.starts === startsBefore + 2 && service.payload.status === "ok"
@@ -823,10 +835,27 @@ ShellRoot {
       eq(mockBar.saved[saves].settings.lowBatteryThreshold, 15, "saved threshold")
     field.field.editingFinished()
     eq(mockBar.saved.length, saves + 1, "not saved twice")
+    first.settings = shell.barSettings({
+      layout: "tiles",
+      lowBatteryThreshold: 15
+    })
+    first.moduleName = ""
+    field.field.text = "40"
+    field.field.textEdited()
+    field.field.accepted()
+    eq(field.field.text, "15", "a failed save restores the saved threshold in the field")
+    first.moduleName = "foamy.bolt"
+    field.field.text = "40"
+    field.field.textEdited()
+    field.field.accepted()
+    eq(mockBar.saved.length, saves + 2, "the same threshold can be saved after a failed attempt")
+    if (mockBar.saved.length === saves + 2)
+      eq(mockBar.saved[saves + 1].settings.lowBatteryThreshold, 40, "retried threshold saved")
+    saves = mockBar.saved.length
     field.field.text = "150"
     field.field.textEdited()
     field.field.accepted()
-    eq(mockBar.saved.length, saves + 1, "out-of-range number not saved")
+    eq(mockBar.saved.length, saves, "out-of-range number not saved")
     check(field.error !== "", "out-of-range number explained")
     field.handleKey(Qt.Key_Escape)
   }
@@ -898,6 +927,40 @@ ShellRoot {
       return row.Accessible.name
     })
     eq(JSON.stringify(names), JSON.stringify(["MX Master 3S, " + t("Low battery") + ", " + t("%1%", 12), "MX Keys S, " + t("Charging") + ", " + t("%1%", 64), "G435, " + t("Offline")]), "each row says its device, state and reading")
+    function deviceTooltip(row) {
+      for (var i = 0; row && i < row.resources.length; i++)
+        if (row.resources[i] && row.resources[i].contentItem !== undefined && row.resources[i].text !== undefined)
+          return row.resources[i]
+      return null
+    }
+    var firstTip = deviceTooltip(rows()[0])
+    check(firstTip !== null, "device row has a PanelToolTip")
+    if (firstTip)
+      eq(firstTip.text, t("%1 · %2", ["MX Master 3S", t("Low battery")]), "device tooltip uses the localized pattern")
+    service.payload = ({
+        status: "ok",
+        receivers: receiver(),
+        devices: [
+          {
+            name: Array(8).fill("M".repeat(260)).join("\n"),
+            online: true,
+            battery: 50,
+            charging: false,
+            kindIcon: "mouse"
+          }
+        ],
+        errors: []
+      })
+    var longTip = deviceTooltip(rows()[0])
+    if (longTip) {
+      var tipLines = longTip.text.split("\n")
+      check(tipLines.length === 3 && tipLines.every(function (l) {
+        return Array.from(l).length <= 200
+      }) && longTip.text.slice(-1) === "…", "device tooltip text is capped to 3 lines of 200 characters with …")
+      check(longTip.implicitWidth <= Commons.Style.space(320), "device tooltip width is capped at 320: " + longTip.implicitWidth)
+      eq(longTip.contentItem.wrapMode, Text.Wrap, "device tooltip wraps long spaceless names")
+    }
+    service.payload = kept
     shell.lowInkChecks(first, view, rows)
     // The other states: charging wins over low battery, an online device
     // without a reading, and an online device above the threshold.
@@ -989,7 +1052,13 @@ ShellRoot {
     eq(panels.itemAt(1).visible, true, "Hide without a receiver off: it stays")
     panels.itemAt(1).settings = shell.barSettings({})
     service.payload = kept
-    eq(shell.shownText(view, t("Updated just now")).length, 1, "the footer says when the snapshot was taken")
+    var footerStatus = shell.findByName(view, "foamyFooterStatus")
+    check(footerStatus !== null && footerStatus.text === t("Updated just now"), "FoamyPanelFooter shows when the snapshot was taken")
+    var solaarStop = shell.findByName(view, "solaarAction")
+    var refreshStop = shell.findByName(view, "refreshAction")
+    check(footerStatus !== null && solaarStop !== null && refreshStop !== null && solaarStop.parent.parent === footerStatus.parent && refreshStop.parent === footerStatus.parent, "Solaar leads and Refresh trails inside FoamyPanelFooter")
+    var footerItem = footerStatus ? footerStatus.parent.parent : null
+    check(footerItem !== null && Math.abs(footerItem.y + footerItem.height - footerItem.parent.height) < 0.5, "no extra bottom padding under FoamyPanelFooter")
   }
 
   // tests/runtime.py sets FOAMY_DIM_RED in its dim-red theme run, where the
@@ -1044,38 +1113,50 @@ ShellRoot {
 
   // Right-click checks for Solaar with omarchy-cmd-present (a fake that
   // reports it missing first, then hangs, then reports it present;
-  // tests/runtime.py checks what ran): missing explains itself and keeps the
-  // popup, a hung check ends at its deadline with the same error, present
-  // launches it through uwsm-app (a fake as well) and closes.
+  // tests/runtime.py checks what ran): missing while closed opens the popup to
+  // explain itself, closing clears the error, a hung check ends at its
+  // deadline with the same error, present launches it through uwsm-app (a fake
+  // as well) and closes.
   function stepSolaar(next) {
     var first = panels.itemAt(0)
-    first.open()
-    barButton(first).pressed(Qt.RightButton)
     waitFor(function () {
-      return first.launchError !== ""
-    }, "the missing-Solaar error", function () {
-      eq(first.launchError, FoamyI18n.t("Could not start Solaar."), "missing Solaar explained")
-      eq(first.opened, true, "the popup stays open")
-      var alerts = shell.findAll(first.popup.bodyItem, function (item) {
-        return item.visible && item.Accessible.role === Accessible.AlertMessage
-      })
-      check(alerts.length > 0 && alerts[0].text.indexOf(FoamyI18n.t("Could not start Solaar.")) >= 0, "the popup shows the launch error")
-      // `o` in the popup asks again (BoltView's solaarRequested).
-      shell.key(first.popup.bodyItem, "o")
-      eq(first.launchError, "", "a new check clears the error")
+      return !first.opened && !first.popup.visible
+    }, "popup is closed before right-click", function () {
+      barButton(first).pressed(Qt.RightButton)
       waitFor(function () {
         return first.launchError !== ""
-      }, "the hung check ends at its deadline", function () {
-        eq(first.launchError, FoamyI18n.t("Could not start Solaar."), "a hung check is explained")
-        eq(first.opened, true, "the popup stays open")
-        shell.key(first.popup.bodyItem, "o")
-        eq(first.launchError, "", "the next check starts")
+      }, "the missing-Solaar error", function () {
+        eq(first.launchError, FoamyI18n.t("Could not start Solaar."), "missing Solaar explained")
+        eq(first.opened, true, "a failed right-click while closed opens the popup")
+        var alerts = shell.findAll(first.popup.bodyItem, function (item) {
+          return item.visible && item.Accessible.role === Accessible.AlertMessage
+        })
+        check(alerts.length > 0 && alerts[0].text.indexOf(FoamyI18n.t("Could not start Solaar.")) >= 0, "the popup shows the launch error")
+        first.close()
         waitFor(function () {
-          return !first.opened
-        }, "Solaar opens and the popup closes", function () {
-          eq(first.opened, false, "Solaar found: the popup closes")
-          eq(first.launchError, "", "and no error")
-          next()
+          return !first.popup.visible
+        }, "the closed popup finishes fading out", function () {
+          eq(first.launchError, "", "closing the popup clears the launch error")
+          first.open()
+          eq(first.launchError, "", "reopening shows no stale launch error")
+          // `o` in the popup asks again (BoltView's solaarRequested).
+          shell.key(first.popup.bodyItem, "o")
+          eq(first.launchError, "", "a new check clears the error")
+          waitFor(function () {
+            return first.launchError !== ""
+          }, "the hung check ends at its deadline", function () {
+            eq(first.launchError, FoamyI18n.t("Could not start Solaar."), "a hung check is explained")
+            eq(first.opened, true, "the popup stays open")
+            shell.key(first.popup.bodyItem, "o")
+            eq(first.launchError, "", "the next check starts")
+            waitFor(function () {
+              return !first.opened
+            }, "Solaar opens and the popup closes", function () {
+              eq(first.opened, false, "Solaar found: the popup closes")
+              eq(first.launchError, "", "and no error")
+              next()
+            })
+          })
         })
       })
     })

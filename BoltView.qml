@@ -85,7 +85,7 @@ PanelKeyCatcher {
   }
   // Keep the keyboard cursor's stop in view when the list scrolls.
   function stopItem(key) {
-    return key === "details" ? detailsAction : key === "solaar" ? solaarAction : key === "refresh" ? refreshAction : null
+    return key === "details" ? detailsAction : key === "solaar" ? solaarAction : key === "refresh" ? footer.refreshButton : null
   }
   function keepVisible(item) {
     if (!item || !item.visible)
@@ -135,6 +135,14 @@ PanelKeyCatcher {
   FoamyCursor {
     id: cursor
     count: root.stops.length
+  }
+  Connections {
+    target: root.queue
+    ignoreUnknownSignals: true
+    function onFailed(key) {
+      if (key === "lowBatteryThreshold")
+        thresholdInput.saveFailed()
+    }
   }
   // Ticks once a minute, and only while the popup is shown.
   FoamyWallClock {
@@ -216,8 +224,6 @@ PanelKeyCatcher {
         topPadding: FoamyStyle.sectionGap
         leftPadding: FoamyStyle.padding
         rightPadding: FoamyStyle.padding
-        // The footer row is last: as far above the bottom as under its hairline.
-        bottomPadding: spacing
         spacing: FoamyStyle.sectionGap
         readonly property real inner: width - FoamyStyle.padding * 2
 
@@ -277,7 +283,8 @@ PanelKeyCatcher {
             Text {
               required property var modelData
               width: parent.width
-              leftPadding: FoamyStyle.gapLarge
+              leftPadding: LayoutMirroring.enabled ? 0 : FoamyStyle.gapLarge
+              rightPadding: LayoutMirroring.enabled ? FoamyStyle.gapLarge : 0
               text: modelData.productId ? FoamyI18n.t("%1 · %2", [modelData.name, modelData.productId]) : modelData.name
               textFormat: Text.PlainText
               horizontalAlignment: Text.AlignLeft
@@ -305,15 +312,22 @@ PanelKeyCatcher {
           Accessible.name: text
         }
 
-        Rectangle {
+        FoamyPanelFooter {
+          id: footer
           width: parent.inner
-          height: 1
-          color: FoamyPalette.divider
-        }
+          status: root.updatedText
+          refreshing: root.shown && !root.editingSettings && root.refreshing
+          refreshEnabled: !root.refreshing
+          refreshTooltip: FoamyI18n.t(root.refreshing ? "Refreshing…" : "Refresh")
+          refreshHasCursor: root.hasCursor("refresh")
+          cursorByKeys: cursor.byKeys
+          refreshButton.objectName: "refreshAction"
+          onRefreshHovered: function (hovered) {
+            if (hovered)
+              root.hover("refresh")
+          }
+          onRefreshClicked: root.refreshRequested()
 
-        RowLayout {
-          width: parent.inner
-          spacing: FoamyStyle.gapLarge
           FoamyAction {
             id: solaarAction
             objectName: "solaarAction"
@@ -326,30 +340,6 @@ PanelKeyCatcher {
             onHoveredChanged: if (hovered)
               root.hover("solaar")
             onClicked: root.solaarRequested()
-          }
-          Text {
-            Layout.fillWidth: true
-            horizontalAlignment: Text.AlignRight
-            elide: Text.ElideRight
-            text: root.updatedText
-            textFormat: Text.PlainText
-            color: FoamyPalette.secondaryText
-            font.family: FoamyStyle.fontFamily
-            font.pixelSize: FoamyStyle.font.bodySmall
-          }
-          FoamyAction {
-            id: refreshAction
-            objectName: "refreshAction"
-            iconName: "refresh-cw"
-            foreground: FoamyPalette.secondaryText
-            tooltipText: FoamyI18n.t(root.refreshing ? "Refreshing…" : "Refresh")
-            actionEnabled: !root.refreshing
-            spinning: root.shown && !root.editingSettings && root.refreshing
-            hasCursor: root.hasCursor("refresh")
-            cursorByKeys: cursor.byKeys
-            onHoveredChanged: if (hovered)
-              root.hover("refresh")
-            onClicked: root.refreshRequested()
           }
         }
       }

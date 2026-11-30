@@ -4,6 +4,7 @@ import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 import "kit"
+import "kit/FoamyText.js" as FoamyText
 import "Model.js" as Model
 
 // One device as a list row or a tile. Display only: device settings stay in Solaar.
@@ -171,8 +172,16 @@ Rectangle {
     id: hover
   }
   PanelToolTip {
+    id: tip
     visible: hover.hovered
-    text: root.device.name + " · " + root.stateText
+    implicitWidth: Math.min(implicitContentWidth + leftPadding + rightPadding, Commons.Style.space(320))
+    text: FoamyText.cap(FoamyI18n.t("%1 · %2", [root.device.name, root.stateText]), 3, 200)
     fontFamily: FoamyStyle.fontFamily
+
+    Binding {
+      target: tip.contentItem
+      property: "wrapMode"
+      value: Text.Wrap
+    }
   }
 }

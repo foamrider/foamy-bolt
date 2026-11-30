@@ -143,19 +143,34 @@ class Wakeup:
 
     def __init__(self):
         self.read_fd, self.write_fd = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
+        self.lock = threading.Lock()
 
     def set(self) -> None:
-        try:
-            os.write(self.write_fd, b"x")
-        except BlockingIOError:
-            pass
+        with self.lock:
+            if self.write_fd < 0:
+                return
+            try:
+                os.write(self.write_fd, b"x")
+            except BlockingIOError:
+                pass
 
     def drain(self) -> None:
-        try:
-            while os.read(self.read_fd, 512):
+        with self.lock:
+            if self.read_fd < 0:
+                return
+            try:
+                while os.read(self.read_fd, 512):
+                    pass
+            except BlockingIOError:
                 pass
-        except BlockingIOError:
-            pass
+
+    def close(self) -> None:
+        with self.lock:
+            read_fd, write_fd = self.read_fd, self.write_fd
+            self.read_fd = self.write_fd = -1
+        for fd in (read_fd, write_fd):
+            if fd >= 0:
+                os.close(fd)
 
 
 class QueryWorker(threading.Thread):
@@ -250,12 +265,25 @@ def listener_class(api, on_change):
     return ReceiverListener
 
 
+def udev_monitor():
+    try:
+        import pyudev
+
+        monitor = pyudev.Monitor.from_netlink(pyudev.Context())
+        monitor.filter_by(subsystem="hidraw")
+        monitor.start()
+        return monitor
+    except Exception:
+        return None  # hotplug then shows up at the next rescan
+
+
 class Helper:
-    def __init__(self, api, emitter, stdin=None, clock=time.monotonic):
+    def __init__(self, api, emitter, stdin=None, clock=time.monotonic, monitor_factory=udev_monitor):
         self.api = api
         self.emitter = emitter
         self.stdin = stdin
         self.clock = clock
+        self.monitor_factory = monitor_factory
         self.stopping = threading.Event()
         self.wakeup = Wakeup()
         self.flags = threading.Lock()
@@ -265,6 +293,9 @@ class Helper:
         self.scan_failed = False
         self.worker = QueryWorker(self.snapshot, emitter, self.wakeup.set)
         self.listener = listener_class(api, self.mark_changed) if api.events else None
+
+    def close(self) -> None:
+        self.wakeup.close()
 
     # Called from Solaar's listener threads and the stdin reader.
     def mark_changed(self) -> None:
@@ -345,12 +376,7 @@ class Helper:
 
     def udev_monitor(self):
         try:
-            import pyudev
-
-            monitor = pyudev.Monitor.from_netlink(pyudev.Context())
-            monitor.filter_by(subsystem="hidraw")
-            monitor.start()
-            return monitor
+            return self.monitor_factory()
         except Exception:
             return None  # hotplug then shows up at the next rescan
 
@@ -358,10 +384,11 @@ class Helper:
         if self.stdin is not None:
             threading.Thread(target=self.read_commands, name="foamy-bolt-stdin", daemon=True).start()
         self.worker.start()
-        monitor = self.udev_monitor()
+        monitor = None
         scan_at = 0.0
         health_at = 0.0
         try:
+            monitor = self.udev_monitor()
             while not self.stopping.is_set():
                 now = self.clock()
                 if any(w.busy_since and now - w.busy_since > BUSY_LIMIT for w in self.listeners.values()):
@@ -406,10 +433,12 @@ class Helper:
                             scan_at = 0.0
                             self.mark_changed()
         finally:
+            monitor = None
             for worker in self.listeners.values():
                 worker.stop()
             for worker in self.listeners.values():
                 worker.join(timeout=2)
+            self.close()
         return 0
 
 
@@ -452,6 +481,9 @@ def main() -> int:
     except Exception:
         emitter.emit("health", error=WATCH_ERROR, detail="")
         return 1
+    finally:
+        signal.set_wakeup_fd(-1)
+        helper.close()
 
 
 if __name__ == "__main__":

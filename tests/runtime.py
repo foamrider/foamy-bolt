@@ -8,13 +8,14 @@ other omarchy command; fakes stand in for omarchy-cmd-present,
 uwsm-app and solaar, so no host script or the real Solaar runs, and a host command the QML
 tried anyway fails the run.
 
-The English run is the whole scenario. BoltService first starts the real
-logitech_events.py with its default command, against a fake Solaar package
-on PYTHONPATH that fails to import (checked before qs starts: the run stops
-if python3 could reach the installed Solaar); then tests/fake_helper.py
-stands in for the helper. The Norwegian and Arabic runs (FOAMY_SCENARIO=
-language) stop after the popup and settings checks, which are the ones
-that depend on the language, and use only the fake helper.
+The English run is the whole scenario. BoltService first checks its default
+/usr/bin/python3 -I command, then starts the real logitech_events.py under an
+isolated /usr/bin/python3 venv whose fake Solaar package fails to import
+(checked before qs starts: the run stops if the interpreter could reach the
+installed Solaar); then tests/fake_helper.py stands in for the helper. The
+Norwegian and Arabic runs (FOAMY_SCENARIO=language) stop after the popup and
+settings checks, which are the ones that depend on the language, and run the
+fake helper directly under /usr/bin/python3 -I.
 
 FOAMY_KIT (default ~/GitHub/Personal/foamy-kit) provides the harness.
 The host is Omarchy 4.5: FOAMY_HOST_45, else $OMARCHY_TEST_ROOT/shell, else
@@ -56,6 +57,12 @@ printf 'launched %s\\n' "$*" >> "$FOAMY_BOLT_SOLAAR_LOG"
 # a scope of the user's systemd manager.
 FAKE_UWSM_APP = """#!/bin/sh
 printf '%s\\n' "$*" >> "$FOAMY_BOLT_UWSM_LOG"
+"""
+# Bare `python3` on PATH is a shim in user setups (mise, uv, pyenv): BoltService
+# must run /usr/bin/python3 (or an explicit pythonCommand), never this.
+FAKE_BARE_PYTHON = """#!/bin/sh
+printf 'bare python3 %s\\n' "$*" >> "$FOAMY_BOLT_BARE_PYTHON_LOG"
+exec "$FOAMY_BOLT_TEST_PYTHON" "$@"
 """
 
 
@@ -152,12 +159,22 @@ def run(host, lang, scenario, theme="dark"):
         language=lang,
         theme=theme,
         prefix=f"bolt-{lang}-",
-        fakebin={"omarchy-cmd-present": FAKE_CMD_PRESENT, "solaar": FAKE_SOLAAR, "uwsm-app": FAKE_UWSM_APP},
+        fakebin={
+            "omarchy-cmd-present": FAKE_CMD_PRESENT,
+            "python3": FAKE_BARE_PYTHON,
+            "solaar": FAKE_SOLAAR,
+            "uwsm-app": FAKE_UWSM_APP,
+        },
     )
     starts = r.base / "helper-starts"
-    fake_solaar = r.base / "fake-solaar"
-    (fake_solaar / "logitech_receiver").mkdir(parents=True)
-    (fake_solaar / "logitech_receiver/__init__.py").write_text(FAKE_SOLAAR_PACKAGE)
+    fake_python_env = r.base / "python"
+    subprocess.run(
+        ["/usr/bin/python3", "-I", "-m", "venv", "--without-pip", str(fake_python_env)], check=True, timeout=15
+    )
+    fake_python = fake_python_env / "bin/python3"
+    site_packages = next((fake_python_env / "lib").glob("python*/site-packages"))
+    (site_packages / "logitech_receiver").mkdir(parents=True)
+    (site_packages / "logitech_receiver/__init__.py").write_text(FAKE_SOLAAR_PACKAGE)
     # DISPLAY is set, empty, on purpose: the helper must not receive it. The
     # harness refuses a DISPLAY that names a display; an empty one reaches none.
     r.env.update(
@@ -165,8 +182,9 @@ def run(host, lang, scenario, theme="dark"):
         FOAMY_SCENARIO=scenario,
         FOAMY_DIM_RED="1" if theme == DIM_RED else "",
         FOAMY_HOLD_MS="3000",
-        PYTHONPATH=str(fake_solaar),
         DISPLAY="",
+        FOAMY_BOLT_TEST_PYTHON=str(fake_python),
+        FOAMY_BOLT_BARE_PYTHON_LOG=str(r.base / "bare-python.log"),
         FOAMY_BOLT_FAKE_HELPER=str(PLUGIN / "tests/fake_helper.py"),
         FOAMY_BOLT_STARTS=str(starts),
         FOAMY_BOLT_CMD_LOG=str(r.base / "cmd-present.log"),
@@ -176,11 +194,16 @@ def run(host, lang, scenario, theme="dark"):
     # Fail closed: the real helper must never reach the installed Solaar, which
     # would open the user's receivers and turn on their notification flags.
     probe = subprocess.run(
-        ["python3", "-c", "import logitech_receiver"], env=r.env, capture_output=True, text=True, timeout=10
+        [str(fake_python), "-I", "-c", "import logitech_receiver"],
+        env=r.env,
+        capture_output=True,
+        text=True,
+        timeout=10,
     )
     if probe.returncode == 0 or "foamy-bolt runtime test: no Solaar" not in probe.stderr:
-        print(f"FAIL runtime {host} {lang}: python3 with the shell's environment imports another logitech_receiver")
+        print(f"FAIL runtime {host} {lang}: test python3 -I imports another logitech_receiver")
         print("\n".join("    " + line for line in probe.stderr.splitlines()[-10:]))
+        r.cleanup()
         return False
     r.start()
     samples, done = {}, threading.Event()
@@ -202,13 +225,17 @@ def run(host, lang, scenario, theme="dark"):
     helpers = len(starts.read_text().split()) if starts.exists() else 0
     failures += [f"FOAMY FAIL host command tried: {line}" for line in r.host_commands()]
     # Solaar is checked three times (missing, hung, then present) and launched
-    # once, through uwsm-app as the host launches apps, never directly.
+    # once, through uwsm-app as the host launches apps, never directly; bare
+    # `python3` on PATH is never used in any scenario.
     launches = (("cmd-present.log", "solaar\nsolaar\nsolaar\n"), ("uwsm-app.log", "-- solaar\n"), ("solaar.log", ""))
     for name, expected_text in launches:
         expected_text = expected_text if full else ""
         found = (r.base / name).read_text() if (r.base / name).exists() else ""
         if found != expected_text:
             failures.append(f"FOAMY FAIL {name}: {found!r}, expected {expected_text!r}")
+    bare_python = (r.base / "bare-python.log").read_text() if (r.base / "bare-python.log").exists() else ""
+    if bare_python:
+        failures.append(f"FOAMY FAIL bare-python.log: {bare_python!r}, expected ''")
     start, end = samples.get("START"), samples.get("END")
     # The stderr step is in the full scenario only.
     if full and (start is None or end is None):
@@ -225,8 +252,7 @@ def run(host, lang, scenario, theme="dark"):
     print(f"{'PASS' if ok else 'FAIL'} runtime {host} {lang} {scenario}: {result}")
     if not ok:
         print("\n".join("    " + line for line in (failures or log.splitlines()[-40:])))
-    else:
-        r.cleanup()
+    r.cleanup()
     return ok
 
 

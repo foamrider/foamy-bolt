@@ -175,29 +175,34 @@ Panel {
     // command couldn't start) both end it, and only the first one counts.
     property bool pending: false
     command: ["omarchy-cmd-present", "solaar"]
-    function finish(code) {
+    function finish(exitCode, exitStatus) {
       if (!pending)
         return
       pending = false
       solaarDeadline.stop()
       // uwsm-app gives Solaar its own app scope, as the host launches apps,
-      // instead of the compositor service's cgroup.
-      if (code === 0) {
+      // instead of the compositor service's cgroup. exitStatus 0 is QProcess::NormalExit.
+      if (exitStatus === 0 && exitCode === 0) {
         Quickshell.execDetached(["uwsm-app", "--", "solaar"])
         root.close()
-      } else
+      } else {
+        if (!root.opened)
+          root.open()
         root.launchError = FoamyI18n.t("Could not start Solaar.")
+      }
     }
-    onExited: function (code) {
-      finish(code)
+    onExited: function (exitCode, exitStatus) {
+      finish(exitCode, exitStatus)
     }
     onRunningChanged: if (!running)
-      finish(-1)
+      finish(-1, 1)
   }
 
   // Opening asks the running helper for a fresh reading (settingsState resets on close).
-  onOpenedChanged: if (opened)
+  onOpenedChanged: if (opened) {
+    launchError = ""
     refresh(false)
+  }
 
   WidgetButton {
     id: button
@@ -247,6 +252,8 @@ Panel {
     bar: root.bar
     owner: root
     open: root.opened
+    onVisibleChanged: if (!visible)
+      root.launchError = ""
     body: Component {
       BoltView {
         payload: root.payload
