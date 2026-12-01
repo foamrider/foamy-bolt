@@ -642,6 +642,40 @@ class HelperProcessTest(unittest.TestCase):
         process.send_signal(signal.SIGTERM)
         self.assertEqual(process.wait(5), 0)
 
+    def test_sigterm_while_the_main_thread_drains_the_pipe(self):
+        # Deliver the signal at a real read, while drain() holds the pipe lock.
+        launcher = """
+import os, runpy, signal, sys
+events = runpy.run_path(sys.argv[1])
+read = os.read
+def interrupted(fd, size):
+    os.read = read
+    signal.raise_signal(signal.SIGTERM)
+    return read(fd, size)
+os.read = interrupted
+sys.exit(events["main"]())
+"""
+        process, _ = self.start_helper(STRAY_PRINTS, launcher=launcher)
+        self.assertEqual(process.wait(4), 0)
+
+    def test_signal_descriptor_is_unregistered_before_pipe_close(self):
+        launcher = """
+import runpy, signal, sys
+events = runpy.run_path(sys.argv[1])
+wakeup = events["Wakeup"]
+close = wakeup.close
+def checked_close(self):
+    if self.write_fd >= 0 and signal.set_wakeup_fd(-1) == self.write_fd:
+        raise RuntimeError("closing a registered signal descriptor")
+    close(self)
+wakeup.close = checked_close
+sys.exit(events["main"]())
+"""
+        process, output = self.start_helper(STRAY_PRINTS, launcher=launcher)
+        self.assertTrue(self.next_line(output, time.monotonic() + 5))
+        process.send_signal(signal.SIGTERM)
+        self.assertEqual(process.wait(4), 0)
+
     def test_sigterm_that_misses_the_main_thread_still_stops_the_helper_quickly(self):
         # The signal lands where the main thread's select() is not interrupted,
         # as it does when it arrives just before select() blocks: only the

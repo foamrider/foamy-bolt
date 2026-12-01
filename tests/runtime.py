@@ -53,10 +53,10 @@ if [ "$calls" -eq 2 ]; then exec sleep 600; fi
 FAKE_SOLAAR = """#!/bin/sh
 printf 'launched %s\\n' "$*" >> "$FOAMY_BOLT_SOLAAR_LOG"
 """
-# Records the launch and starts nothing: the real uwsm-app would run Solaar in
-# a scope of the user's systemd manager.
+# The first handoff fails. The next one accepts the launch.
 FAKE_UWSM_APP = """#!/bin/sh
 printf '%s\\n' "$*" >> "$FOAMY_BOLT_UWSM_LOG"
+[ "$(wc -l < "$FOAMY_BOLT_UWSM_LOG")" -gt 1 ]
 """
 # Bare `python3` on PATH is a shim in user setups (mise, uv, pyenv): BoltService
 # must run /usr/bin/python3 (or an explicit pythonCommand), never this.
@@ -224,10 +224,8 @@ def run(host, lang, scenario, theme="dark"):
     failures += ipc_failures(status)
     helpers = len(starts.read_text().split()) if starts.exists() else 0
     failures += [f"FOAMY FAIL host command tried: {line}" for line in r.host_commands()]
-    # Solaar is checked three times (missing, hung, then present) and launched
-    # once, through uwsm-app as the host launches apps, never directly; bare
-    # `python3` on PATH is never used in any scenario.
-    launches = (("cmd-present.log", "solaar\nsolaar\nsolaar\n"), ("uwsm-app.log", "-- solaar\n"), ("solaar.log", ""))
+    # Missing, hung, failed handoff, then an accepted service launch.
+    launches = (("cmd-present.log", "solaar\n" * 4), ("uwsm-app.log", "-t service -- solaar\n" * 2), ("solaar.log", ""))
     for name, expected_text in launches:
         expected_text = expected_text if full else ""
         found = (r.base / name).read_text() if (r.base / name).exists() else ""

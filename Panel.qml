@@ -1,5 +1,4 @@
 import QtQuick
-import Quickshell
 import Quickshell.Io
 import qs.Commons
 import qs.Commons as Commons
@@ -155,35 +154,22 @@ Panel {
 
   function openSolaar() {
     launchError = ""
-    if (solaarCheck.running)
+    if (solaarLaunch.pending)
       return
-    solaarCheck.pending = true
-    solaarDeadline.restart()
-    solaarCheck.running = true
-  }
-  // omarchy-cmd-present only looks Solaar up: a check that hangs is killed,
-  // so it ends with an error instead of blocking every later request.
-  Timer {
-    id: solaarDeadline
-    interval: 5000
-    onTriggered: if (solaarCheck.running)
-      solaarCheck.signal(9)
+    solaarLaunch.pending = true
+    solaarLaunch.running = true
   }
   Process {
-    id: solaarCheck
-    // Set per check; exited() and running→false (or only the latter, when the
-    // command couldn't start) both end it, and only the first one counts.
+    id: solaarLaunch
     property bool pending: false
-    command: ["omarchy-cmd-present", "solaar"]
+    // The transient service owns Solaar. uwsm-app returns when systemd has
+    // started it, so the handoff deadline applies only to the launcher.
+    command: ["sh", "-c", "timeout --signal=KILL 5s omarchy-cmd-present solaar && exec timeout --signal=KILL 15s uwsm-app -t service -- solaar"]
     function finish(exitCode, exitStatus) {
       if (!pending)
         return
       pending = false
-      solaarDeadline.stop()
-      // uwsm-app gives Solaar its own app scope, as the host launches apps,
-      // instead of the compositor service's cgroup. exitStatus 0 is QProcess::NormalExit.
       if (exitStatus === 0 && exitCode === 0) {
-        Quickshell.execDetached(["uwsm-app", "--", "solaar"])
         root.close()
       } else {
         if (!root.opened)

@@ -1150,11 +1150,17 @@ ShellRoot {
             shell.key(first.popup.bodyItem, "o")
             eq(first.launchError, "", "the next check starts")
             waitFor(function () {
-              return !first.opened
-            }, "Solaar opens and the popup closes", function () {
-              eq(first.opened, false, "Solaar found: the popup closes")
-              eq(first.launchError, "", "and no error")
-              next()
+              return !first.opened || first.launchError !== ""
+            }, "the failed handoff ends", function () {
+              eq(first.opened, true, "the popup stays open on a launcher failure")
+              eq(first.launchError, FoamyI18n.t("Could not start Solaar."), "a failed launch is explained")
+              first.openSolaar()
+              waitFor(function () {
+                return !first.opened
+              }, "the accepted handoff closes the popup", function () {
+                eq(first.launchError, "", "the retry clears the launch error")
+                next()
+              })
             })
           })
         })

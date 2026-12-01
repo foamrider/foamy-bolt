@@ -19,6 +19,7 @@ Exit codes: 0 stopped; 1 failed (the shell restarts it with backoff);
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 import importlib.util
 import json
 import logging
@@ -284,8 +285,10 @@ class Helper:
         self.stdin = stdin
         self.clock = clock
         self.monitor_factory = monitor_factory
-        self.stopping = threading.Event()
+        self.stopping = False
         self.wakeup = Wakeup()
+        self.cleanup = ExitStack()
+        self.cleanup.callback(self.wakeup.close)
         self.flags = threading.Lock()
         self.requested = True  # first snapshot at start
         self.changed_since = None  # first change of a burst
@@ -294,8 +297,21 @@ class Helper:
         self.worker = QueryWorker(self.snapshot, emitter, self.wakeup.set)
         self.listener = listener_class(api, self.mark_changed) if api.events else None
 
+    def listen_for_signals(self) -> None:
+        # CPython writes to the pipe even if the signal arrives just before
+        # select() or on a worker thread. Unregister it before closing the pipe.
+        previous = signal.set_wakeup_fd(self.wakeup.write_fd)
+        self.cleanup.callback(signal.set_wakeup_fd, previous)
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            previous_handler = signal.signal(sig, self.signal_stop)
+            self.cleanup.callback(signal.signal, sig, previous_handler)
+
+    def signal_stop(self, _signum, _frame) -> None:
+        # A handler can interrupt the main thread while it holds a pipe lock.
+        self.stopping = True
+
     def close(self) -> None:
-        self.wakeup.close()
+        self.cleanup.close()
 
     # Called from Solaar's listener threads and the stdin reader.
     def mark_changed(self) -> None:
@@ -310,7 +326,7 @@ class Helper:
         self.wakeup.set()
 
     def stop(self) -> None:
-        self.stopping.set()
+        self.stopping = True
         self.wakeup.set()
 
     def borrowed(self) -> dict:
@@ -324,7 +340,7 @@ class Helper:
     def read_commands(self) -> None:
         stream = self.stdin
         try:
-            while not self.stopping.is_set():
+            while not self.stopping:
                 line = stream.readline(256)
                 if not line:
                     break
@@ -389,7 +405,7 @@ class Helper:
         health_at = 0.0
         try:
             monitor = self.udev_monitor()
-            while not self.stopping.is_set():
+            while not self.stopping:
                 now = self.clock()
                 if any(w.busy_since and now - w.busy_since > BUSY_LIMIT for w in self.listeners.values()):
                     raise RuntimeError("Receiver event query timed out")
@@ -470,19 +486,13 @@ def main() -> int:
         return 1
 
     helper = Helper(api, emitter, stdin=sys.stdin)
-    # The Python handlers run only after select() returns. A signal that lands
-    # just before select() blocks, or on another thread, still has to end the
-    # wait: the interpreter's C-level handler writes to the wake-up pipe.
-    signal.set_wakeup_fd(helper.wakeup.write_fd)
-    signal.signal(signal.SIGTERM, lambda *_: helper.stop())
-    signal.signal(signal.SIGINT, lambda *_: helper.stop())
     try:
+        helper.listen_for_signals()
         return helper.run()
     except Exception:
         emitter.emit("health", error=WATCH_ERROR, detail="")
         return 1
     finally:
-        signal.set_wakeup_fd(-1)
         helper.close()
 
 
