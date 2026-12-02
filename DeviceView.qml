@@ -4,6 +4,7 @@ import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 import "kit"
+import "kit/FoamyText.js" as FoamyText
 import "Model.js" as Model
 
 // One device as a list row or a tile. Display only: device settings stay in Solaar.
@@ -17,7 +18,11 @@ Rectangle {
   readonly property bool hasBattery: online && level !== null
   readonly property bool low: hasBattery && level < threshold
   readonly property color nameColor: online ? FoamyPalette.text : FoamyPalette.secondaryText
-  readonly property color readingColor: low ? Commons.Color.urgent : nameColor
+  // The row's own fill over the popup surface: the tile's fill, or the bare
+  // popup surface for a transparent list row.
+  readonly property color surfaceColor: Qt.tint(FoamyPalette.background, color)
+  readonly property color lowColor: FoamyPalette.onSurface(Commons.Color.urgent, surfaceColor)
+  readonly property color readingColor: low ? lowColor : nameColor
   readonly property color levelColor: low ? Commons.Color.urgent : Commons.Color.accent
   // Lucide icons from the kit (one icon set across foamy plugins).
   readonly property string icon: device.kindIcon === "mouse" ? "mouse" : device.kindIcon === "keyboard" ? "keyboard" : device.kindIcon === "headset" ? "headphones" : "devices"
@@ -62,7 +67,7 @@ Rectangle {
         text: root.stateText
         textFormat: Text.PlainText
         horizontalAlignment: Text.AlignLeft
-        color: root.low ? Commons.Color.urgent : FoamyPalette.secondaryText
+        color: root.low ? root.lowColor : FoamyPalette.secondaryText
         font.family: FoamyStyle.fontFamily
         font.pixelSize: FoamyStyle.font.bodySmall
         elide: Text.ElideRight
@@ -140,7 +145,7 @@ Rectangle {
       text: root.stateText
       textFormat: Text.PlainText
       horizontalAlignment: Text.AlignLeft
-      color: root.low ? Commons.Color.urgent : FoamyPalette.secondaryText
+      color: root.low ? root.lowColor : FoamyPalette.secondaryText
       font.family: FoamyStyle.fontFamily
       font.pixelSize: FoamyStyle.font.bodySmall
       wrapMode: Text.WordWrap
@@ -167,8 +172,16 @@ Rectangle {
     id: hover
   }
   PanelToolTip {
+    id: tip
     visible: hover.hovered
-    text: root.device.name + " · " + root.stateText
+    implicitWidth: Math.min(implicitContentWidth + leftPadding + rightPadding, Commons.Style.space(320))
+    text: FoamyText.cap(FoamyI18n.t("%1 · %2", [root.device.name, root.stateText]), 3, 200)
     fontFamily: FoamyStyle.fontFamily
+
+    Binding {
+      target: tip.contentItem
+      property: "wrapMode"
+      value: Text.Wrap
+    }
   }
 }

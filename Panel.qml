@@ -1,5 +1,4 @@
 import QtQuick
-import Quickshell
 import Quickshell.Io
 import qs.Commons
 import qs.Commons as Commons
@@ -123,10 +122,6 @@ Panel {
   }
   function closeSettings() {
     settingsState.hide()
-    Qt.callLater(function () {
-      if (popup.bodyItem)
-        popup.bodyItem.forceActiveFocus()
-    })
   }
   function save(key, value) {
     return prefs.save(key, value)
@@ -159,39 +154,41 @@ Panel {
 
   function openSolaar() {
     launchError = ""
-    if (solaarCheck.running)
+    if (solaarLaunch.pending)
       return
-    solaarCheck.pending = true
-    solaarCheck.running = true
+    solaarLaunch.pending = true
+    solaarLaunch.running = true
   }
   Process {
-    id: solaarCheck
-    // Set per check; exited() and running→false (or only the latter, when the
-    // command couldn't start) both end it, and only the first one counts.
+    id: solaarLaunch
     property bool pending: false
-    command: ["omarchy-cmd-present", "solaar"]
-    function finish(code) {
+    // The transient service owns Solaar. uwsm-app returns when systemd has
+    // started it, so the handoff deadline applies only to the launcher.
+    command: ["sh", "-c", "timeout --signal=KILL 5s omarchy-cmd-present solaar && exec timeout --signal=KILL 15s uwsm-app -t service -- solaar"]
+    function finish(exitCode, exitStatus) {
       if (!pending)
         return
       pending = false
-      // uwsm-app gives Solaar its own app scope, as the host launches apps,
-      // instead of the compositor service's cgroup.
-      if (code === 0) {
-        Quickshell.execDetached(["uwsm-app", "--", "solaar"])
+      if (exitStatus === 0 && exitCode === 0) {
         root.close()
-      } else
+      } else {
+        if (!root.opened)
+          root.open()
         root.launchError = FoamyI18n.t("Could not start Solaar.")
+      }
     }
-    onExited: function (code) {
-      finish(code)
+    onExited: function (exitCode, exitStatus) {
+      finish(exitCode, exitStatus)
     }
     onRunningChanged: if (!running)
-      finish(-1)
+      finish(-1, 1)
   }
 
   // Opening asks the running helper for a fresh reading (settingsState resets on close).
-  onOpenedChanged: if (opened)
+  onOpenedChanged: if (opened) {
+    launchError = ""
     refresh(false)
+  }
 
   WidgetButton {
     id: button
@@ -241,6 +238,8 @@ Panel {
     bar: root.bar
     owner: root
     open: root.opened
+    onVisibleChanged: if (!visible)
+      root.launchError = ""
     body: Component {
       BoltView {
         payload: root.payload
@@ -271,5 +270,13 @@ Panel {
         }
       }
     }
+  }
+  // The settings dropdowns end a pick that `prefs` refuses (BoltView.queue).
+  // Set from here: inside the body Component, which is not bound to this
+  // file, a read of `prefs` is an unqualified access (qmllint).
+  Binding {
+    target: popup.bodyItem
+    property: "queue"
+    value: prefs
   }
 }

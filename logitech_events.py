@@ -19,6 +19,7 @@ Exit codes: 0 stopped; 1 failed (the shell restarts it with backoff);
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 import importlib.util
 import json
 import logging
@@ -143,19 +144,34 @@ class Wakeup:
 
     def __init__(self):
         self.read_fd, self.write_fd = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
+        self.lock = threading.Lock()
 
     def set(self) -> None:
-        try:
-            os.write(self.write_fd, b"x")
-        except BlockingIOError:
-            pass
+        with self.lock:
+            if self.write_fd < 0:
+                return
+            try:
+                os.write(self.write_fd, b"x")
+            except BlockingIOError:
+                pass
 
     def drain(self) -> None:
-        try:
-            while os.read(self.read_fd, 512):
+        with self.lock:
+            if self.read_fd < 0:
+                return
+            try:
+                while os.read(self.read_fd, 512):
+                    pass
+            except BlockingIOError:
                 pass
-        except BlockingIOError:
-            pass
+
+    def close(self) -> None:
+        with self.lock:
+            read_fd, write_fd = self.read_fd, self.write_fd
+            self.read_fd = self.write_fd = -1
+        for fd in (read_fd, write_fd):
+            if fd >= 0:
+                os.close(fd)
 
 
 class QueryWorker(threading.Thread):
@@ -250,14 +266,29 @@ def listener_class(api, on_change):
     return ReceiverListener
 
 
+def udev_monitor():
+    try:
+        import pyudev
+
+        monitor = pyudev.Monitor.from_netlink(pyudev.Context())
+        monitor.filter_by(subsystem="hidraw")
+        monitor.start()
+        return monitor
+    except Exception:
+        return None  # hotplug then shows up at the next rescan
+
+
 class Helper:
-    def __init__(self, api, emitter, stdin=None, clock=time.monotonic):
+    def __init__(self, api, emitter, stdin=None, clock=time.monotonic, monitor_factory=udev_monitor):
         self.api = api
         self.emitter = emitter
         self.stdin = stdin
         self.clock = clock
-        self.stopping = threading.Event()
+        self.monitor_factory = monitor_factory
+        self.stopping = False
         self.wakeup = Wakeup()
+        self.cleanup = ExitStack()
+        self.cleanup.callback(self.wakeup.close)
         self.flags = threading.Lock()
         self.requested = True  # first snapshot at start
         self.changed_since = None  # first change of a burst
@@ -265,6 +296,22 @@ class Helper:
         self.scan_failed = False
         self.worker = QueryWorker(self.snapshot, emitter, self.wakeup.set)
         self.listener = listener_class(api, self.mark_changed) if api.events else None
+
+    def listen_for_signals(self) -> None:
+        # CPython writes to the pipe even if the signal arrives just before
+        # select() or on a worker thread. Unregister it before closing the pipe.
+        previous = signal.set_wakeup_fd(self.wakeup.write_fd)
+        self.cleanup.callback(signal.set_wakeup_fd, previous)
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            previous_handler = signal.signal(sig, self.signal_stop)
+            self.cleanup.callback(signal.signal, sig, previous_handler)
+
+    def signal_stop(self, _signum, _frame) -> None:
+        # A handler can interrupt the main thread while it holds a pipe lock.
+        self.stopping = True
+
+    def close(self) -> None:
+        self.cleanup.close()
 
     # Called from Solaar's listener threads and the stdin reader.
     def mark_changed(self) -> None:
@@ -279,7 +326,7 @@ class Helper:
         self.wakeup.set()
 
     def stop(self) -> None:
-        self.stopping.set()
+        self.stopping = True
         self.wakeup.set()
 
     def borrowed(self) -> dict:
@@ -293,7 +340,7 @@ class Helper:
     def read_commands(self) -> None:
         stream = self.stdin
         try:
-            while not self.stopping.is_set():
+            while not self.stopping:
                 line = stream.readline(256)
                 if not line:
                     break
@@ -345,12 +392,7 @@ class Helper:
 
     def udev_monitor(self):
         try:
-            import pyudev
-
-            monitor = pyudev.Monitor.from_netlink(pyudev.Context())
-            monitor.filter_by(subsystem="hidraw")
-            monitor.start()
-            return monitor
+            return self.monitor_factory()
         except Exception:
             return None  # hotplug then shows up at the next rescan
 
@@ -358,11 +400,12 @@ class Helper:
         if self.stdin is not None:
             threading.Thread(target=self.read_commands, name="foamy-bolt-stdin", daemon=True).start()
         self.worker.start()
-        monitor = self.udev_monitor()
+        monitor = None
         scan_at = 0.0
         health_at = 0.0
         try:
-            while not self.stopping.is_set():
+            monitor = self.udev_monitor()
+            while not self.stopping:
                 now = self.clock()
                 if any(w.busy_since and now - w.busy_since > BUSY_LIMIT for w in self.listeners.values()):
                     raise RuntimeError("Receiver event query timed out")
@@ -406,10 +449,12 @@ class Helper:
                             scan_at = 0.0
                             self.mark_changed()
         finally:
+            monitor = None
             for worker in self.listeners.values():
                 worker.stop()
             for worker in self.listeners.values():
                 worker.join(timeout=2)
+            self.close()
         return 0
 
 
@@ -441,13 +486,14 @@ def main() -> int:
         return 1
 
     helper = Helper(api, emitter, stdin=sys.stdin)
-    signal.signal(signal.SIGTERM, lambda *_: helper.stop())
-    signal.signal(signal.SIGINT, lambda *_: helper.stop())
     try:
+        helper.listen_for_signals()
         return helper.run()
     except Exception:
         emitter.emit("health", error=WATCH_ERROR, detail="")
         return 1
+    finally:
+        helper.close()
 
 
 if __name__ == "__main__":

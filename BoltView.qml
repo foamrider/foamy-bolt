@@ -2,7 +2,6 @@ import QtQuick
 import QtQuick.Controls as Controls
 import QtQuick.Layouts
 import qs.Commons
-import qs.Commons as Commons
 import qs.Ui
 import "kit"
 import "Preferences.js" as Schema
@@ -31,6 +30,10 @@ PanelKeyCatcher {
   property bool saving: false
   property string settingsError: ""
   property bool retryable: false
+  // The FoamyPrefsQueue the settings save through (Panel's). Linked to it, a
+  // dropdown shows the saved value again at once when the queue refuses its
+  // pick. The preview has none.
+  property QtObject queue: null
   property bool refreshing: false
   property real lastUpdatedAt: 0
   property string launchError: ""
@@ -82,7 +85,7 @@ PanelKeyCatcher {
   }
   // Keep the keyboard cursor's stop in view when the list scrolls.
   function stopItem(key) {
-    return key === "details" ? detailsAction : key === "solaar" ? solaarAction : key === "refresh" ? refreshAction : null
+    return key === "details" ? detailsAction : key === "solaar" ? solaarAction : key === "refresh" ? footer.refreshButton : null
   }
   function keepVisible(item) {
     if (!item || !item.visible)
@@ -133,6 +136,14 @@ PanelKeyCatcher {
     id: cursor
     count: root.stops.length
   }
+  Connections {
+    target: root.queue
+    ignoreUnknownSignals: true
+    function onFailed(key) {
+      if (key === "lowBatteryThreshold")
+        thresholdInput.saveFailed()
+    }
+  }
   // Ticks once a minute, and only while the popup is shown.
   FoamyWallClock {
     id: clock
@@ -147,7 +158,9 @@ PanelKeyCatcher {
   onTabRequested: function (direction) {
     root.switchPanelRequested(direction)
   }
-  onTextKey: function (text) {
+  onTextKey: function (text, modifiers) {
+    if (!cursor.plain(modifiers))
+      return
     if (text === "s")
       root.settingsRequested()
     else if (text === "r")
@@ -173,6 +186,7 @@ PanelKeyCatcher {
       title: FoamyI18n.t("Logitech")
       meta: root.loading ? FoamyI18n.t("Reading devices…") : FoamyI18n.tn("%1 devices connected", root.onlineCount)
       settingsHasCursor: root.hasCursor("settings")
+      cursorByKeys: cursor.byKeys
       onSettingsClicked: root.settingsRequested()
       onSettingsHovered: function (hovered) {
         if (hovered)
@@ -210,8 +224,6 @@ PanelKeyCatcher {
         topPadding: FoamyStyle.sectionGap
         leftPadding: FoamyStyle.padding
         rightPadding: FoamyStyle.padding
-        // The footer row is last: as far above the bottom as under its hairline.
-        bottomPadding: spacing
         spacing: FoamyStyle.sectionGap
         readonly property real inner: width - FoamyStyle.padding * 2
 
@@ -255,11 +267,13 @@ PanelKeyCatcher {
           spacing: FoamyStyle.gapSmall
           FoamyAction {
             id: detailsAction
+            objectName: "detailsAction"
             anchors.left: parent.left  // mirrored in RTL
             label: FoamyI18n.t("Receiver details")
             iconName: root.receiverDetails ? "chevron-down" : "chevron-right"
             foreground: FoamyPalette.secondaryText
             hasCursor: root.hasCursor("details")
+            cursorByKeys: cursor.byKeys
             onHoveredChanged: if (hovered)
               root.hover("details")
             onClicked: root.receiverDetailsToggled()
@@ -269,7 +283,8 @@ PanelKeyCatcher {
             Text {
               required property var modelData
               width: parent.width
-              leftPadding: FoamyStyle.gapLarge
+              leftPadding: LayoutMirroring.enabled ? 0 : FoamyStyle.gapLarge
+              rightPadding: LayoutMirroring.enabled ? FoamyStyle.gapLarge : 0
               text: modelData.productId ? FoamyI18n.t("%1 · %2", [modelData.name, modelData.productId]) : modelData.name
               textFormat: Text.PlainText
               horizontalAlignment: Text.AlignLeft
@@ -290,54 +305,41 @@ PanelKeyCatcher {
           textFormat: Text.PlainText
           horizontalAlignment: Text.AlignLeft
           wrapMode: Text.WordWrap
-          color: Commons.Color.urgent
+          color: FoamyPalette.onSurface(FoamyPalette.error)
           font.family: FoamyStyle.fontFamily
           font.pixelSize: FoamyStyle.font.body
           Accessible.role: Accessible.AlertMessage
           Accessible.name: text
         }
 
-        Rectangle {
+        FoamyPanelFooter {
+          id: footer
           width: parent.inner
-          height: 1
-          color: FoamyPalette.divider
-        }
+          status: root.updatedText
+          refreshing: root.shown && !root.editingSettings && root.refreshing
+          refreshEnabled: !root.refreshing
+          refreshTooltip: FoamyI18n.t(root.refreshing ? "Refreshing…" : "Refresh")
+          refreshHasCursor: root.hasCursor("refresh")
+          cursorByKeys: cursor.byKeys
+          refreshButton.objectName: "refreshAction"
+          onRefreshHovered: function (hovered) {
+            if (hovered)
+              root.hover("refresh")
+          }
+          onRefreshClicked: root.refreshRequested()
 
-        RowLayout {
-          width: parent.inner
-          spacing: FoamyStyle.gapLarge
           FoamyAction {
             id: solaarAction
+            objectName: "solaarAction"
             iconName: "external-link"
             label: FoamyI18n.t("Solaar")
             tooltipText: FoamyI18n.t("Open Solaar")
             foreground: FoamyPalette.secondaryText
             hasCursor: root.hasCursor("solaar")
+            cursorByKeys: cursor.byKeys
             onHoveredChanged: if (hovered)
               root.hover("solaar")
             onClicked: root.solaarRequested()
-          }
-          Text {
-            Layout.fillWidth: true
-            horizontalAlignment: Text.AlignRight
-            elide: Text.ElideRight
-            text: root.updatedText
-            textFormat: Text.PlainText
-            color: FoamyPalette.secondaryText
-            font.family: FoamyStyle.fontFamily
-            font.pixelSize: FoamyStyle.font.bodySmall
-          }
-          FoamyAction {
-            id: refreshAction
-            iconName: "refresh-cw"
-            foreground: FoamyPalette.secondaryText
-            tooltipText: FoamyI18n.t(root.refreshing ? "Refreshing…" : "Refresh")
-            actionEnabled: !root.refreshing
-            spinning: root.shown && !root.editingSettings && root.refreshing
-            hasCursor: root.hasCursor("refresh")
-            onHoveredChanged: if (hovered)
-              root.hover("refresh")
-            onClicked: root.refreshRequested()
           }
         }
       }
@@ -364,6 +366,8 @@ PanelKeyCatcher {
         label: FoamyI18n.t("Layout")
         value: root.setting("layout")
         enabled: !root.saving
+        queue: root.queue
+        queueKey: "layout"
         options: ["list", "tiles"].map(function (v) {
           return {
             value: v,
@@ -410,6 +414,8 @@ PanelKeyCatcher {
         label: FoamyI18n.t("Show battery in the bar")
         value: root.setting("barPercentage")
         enabled: !root.saving
+        queue: root.queue
+        queueKey: "barPercentage"
         options: ["low", "always", "never"].map(function (v) {
           return {
             value: v,
@@ -439,6 +445,8 @@ PanelKeyCatcher {
         label: FoamyI18n.t("Refresh every")
         value: String(root.setting("refreshSeconds"))
         enabled: !root.saving
+        queue: root.queue
+        queueKey: "refreshSeconds"
         options: root.refreshOptions()
         onChanged: function (v) {
           root.saveRequested("refreshSeconds", Number(v))

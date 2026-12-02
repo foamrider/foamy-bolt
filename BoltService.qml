@@ -23,8 +23,12 @@ QtObject {
   property int refreshSeconds: 300
 
   readonly property string helperPath: decodeURIComponent(Qt.resolvedUrl("logitech_events.py").toString().replace(/^file:\/\//, ""))
-  // Tests point this at a fake helper before the first member joins.
-  property var helperCommand: ["python3", helperPath]
+  // Arch installs Solaar under /usr/lib/python3.*/site-packages, which a PATH
+  // shim (mise, uv, pyenv) misses; -I keeps user site-packages and PYTHON*
+  // variables out. Tests override pythonCommand or helperCommand before the
+  // first member joins.
+  property string pythonCommand: "/usr/bin/python3"
+  property var helperCommand: [pythonCommand, "-I", helperPath]
 
   property var payload: Model.loadingPayload()
   property real lastUpdatedAt: 0
@@ -44,9 +48,10 @@ QtObject {
   // Unterminated stdout of this run, at most Model.maxLineLength characters.
   property string pendingOutput: ""
   // stop() asked this run to end. Quickshell keeps `running` true until the
-  // helper has exited (up to a second while Solaar's listeners stop), so a
-  // bar that rejoins meanwhile (the bar reloads) can't start it; its exit
-  // starts the next run instead of counting as a failure.
+  // helper has exited (up to a second while Solaar's listeners stop, killed
+  // by stopTimer if it doesn't), so a bar that rejoins meanwhile (the bar
+  // reloads) can't start it; its exit starts the next run instead of
+  // counting as a failure.
   property bool stopRequested: false
   readonly property bool running: helper.running
   readonly property bool waiting: restartTimer.running
@@ -58,7 +63,10 @@ QtObject {
   onWantedChanged: wanted ? start() : stop()
   Component.onCompleted: if (wanted)
     start()
-  Component.onDestruction: stop()
+  // Quickshell 0.3.2 does not run Component.onDestruction in a singleton.
+  // On quit and reload it destroys `helper` instead, which kills the process
+  // with SIGKILL, also one whose main thread a Solaar call holds. If the
+  // shell dies without that, the helper reads EOF on stdin and stops.
 
   function start() {
     if (!wanted || helper.running)
@@ -84,6 +92,7 @@ QtObject {
       return
     stopRequested = true
     helper.running = false
+    stopTimer.start()
   }
 
   // force: the user asked (Refresh, IPC), so a helper waiting out its
@@ -165,6 +174,7 @@ QtObject {
     discardOutput = false
     pendingOutput = ""
     watchdog.stop()
+    stopTimer.stop()
     refreshing = false
     lastExitCode = code
     if (!wanted)
@@ -224,6 +234,16 @@ QtObject {
       service.eventError = Model.eventError
       service.abortRun()
     }
+  }
+
+  // SIGTERM is handled by the helper's main thread, which a stuck Solaar
+  // call holds. Solaar's listeners stop together within about a second; one
+  // that hangs is waited for 2 s. Past this the helper
+  // is killed, or it would keep running and block every later start.
+  property Timer stopTimer: Timer {
+    interval: 5000
+    onTriggered: if (service.helper.running)
+      service.helper.signal(9)
   }
 
   property Timer poll: Timer {
