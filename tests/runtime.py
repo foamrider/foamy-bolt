@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Load Foamy Bolt offscreen on Omarchy 4.5
+"""Load Foamy Bolt offscreen on the selected Omarchy shell
 with the foamy-kit harness: isolated HOME/XDG/runtime dirs, no Wayland or
 Hyprland, no Solaar or receiver touched. Checks tests/qml/Runtime.qml plus
 `qs ipc call foamy.bolt status` answered by the leader. The harness keeps
@@ -18,8 +18,7 @@ settings checks, which are the ones that depend on the language, and run the
 fake helper directly under /usr/bin/python3 -I.
 
 FOAMY_KIT (default ~/GitHub/Personal/foamy-kit) provides the harness.
-The host is Omarchy 4.5: FOAMY_HOST_45, else $OMARCHY_TEST_ROOT/shell, else
-the installed /usr/share/omarchy/shell."""
+The kit selects the configured test shell or the installed Omarchy release."""
 
 import json
 import os
@@ -34,10 +33,6 @@ KIT = Path(os.environ.get("FOAMY_KIT", Path.home() / "GitHub/Personal/foamy-kit"
 if not (KIT / "preview/harness.py").exists():
     print(f"SKIP: foamy-kit harness not found at {KIT} (set FOAMY_KIT)")
     raise SystemExit(0)
-# Omarchy 4.5 only by default; set before the harness reads its hosts.
-if not os.environ.get("FOAMY_HOST_45"):
-    _root = os.environ.get("OMARCHY_TEST_ROOT")
-    os.environ["FOAMY_HOST_45"] = str(Path(_root) / "shell") if _root else "/usr/share/omarchy/shell"
 sys.path.insert(0, str(KIT / "preview"))
 import harness  # noqa: E402
 
@@ -257,6 +252,7 @@ def run(host, lang, scenario, theme="dark"):
 if __name__ == "__main__":
     # The Norwegian run uses a dark theme with a dim red (kit fixture), where
     # the raw urgent colour reads 2.70:1: the low-battery texts must lighten.
-    cases = [("4.5", "en", "full", "dark"), ("4.5", "no", "language", DIM_RED), ("4.5", "ar", "language", "dark")]
+    host = harness.test_host()
+    cases = [(host, "en", "full", "dark"), (host, "no", "language", DIM_RED), (host, "ar", "language", "dark")]
     results = [run(host, lang, scenario, theme) for host, lang, scenario, theme in cases]
     raise SystemExit(0 if all(results) else 1)
