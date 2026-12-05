@@ -33,7 +33,7 @@ Without them, the plugin keeps working but shows no devices:
 - No receiver plugged in: "No receiver connected" (the widget can be hidden
   in that case, see Settings).
 
-Also requires Omarchy 4.5 and Python 3 (both present on Omarchy).
+Also requires Omarchy 4.5 or 4.6 and Python 3 (both present on Omarchy).
 
 ## Install
 
