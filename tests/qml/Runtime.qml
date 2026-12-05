@@ -789,16 +789,15 @@ ShellRoot {
     if (!field)
       return
     eq(field.field.text, "30", "shows the saved threshold")
-    // Qt's own text editors read the whole clipboard in-process on paste;
-    // every editor on the page is the kit's bounded one.
-    var editors = shell.findAll(view, function (item) {
-      return item.cursorPosition !== undefined && item.selectByMouse !== undefined
+    var numeric = field.field
+    eq(numeric.Accessible.role, Accessible.SpinBox, "the threshold exposes a numeric control")
+    eq(numeric.from, 1, "the threshold starts at one percent")
+    eq(numeric.to, 100, "the threshold accepts one hundred percent")
+    eq(numeric.stepSize, 5, "the threshold step is five percentage points")
+    var textEditors = shell.findAll(view, function (item) {
+      return item instanceof TextInput || item instanceof TextEdit
     })
-    check(editors.length > 0 && editors.every(function (editor) {
-      return editor.objectName === "safeEditor"
-    }), "the settings page edits only through the kit's safe editor: " + editors.map(function (editor) {
-      return editor.objectName || String(editor)
-    }).join(", "))
+    eq(textEditors.length, 0, "the number control handles input without a nested Qt text editor")
     first.settings = shell.barSettings({
       layout: "tiles",
       lowBatteryThreshold: 20
