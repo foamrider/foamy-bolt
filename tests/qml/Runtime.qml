@@ -392,7 +392,7 @@ ShellRoot {
     eq(view.cursorKey, "settings", "first move lands on Settings")
     view.moveRequested(0, 1)
     eq(view.cursorKey, "details", "then Receiver details")
-    view.activateRequested()
+    view.activateRequested(Qt.NoModifier)
     eq(first.receiverDetails, true, "Enter unfolds Receiver details")
     var detailText = FoamyI18n.t("%1 · %2", ["display:none", Bolt.BoltService.payload.receivers[0].productId])
     var detailLine = shell.findAll(view, function (item) {
