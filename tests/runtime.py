@@ -201,7 +201,7 @@ def run(host, lang, scenario, theme="dark"):
         timeout=10,
     )
     if probe.returncode == 0 or "foamy-bolt runtime test: no Solaar" not in probe.stderr:
-        print(f"FAIL runtime {host} {lang}: test python3 -I imports another logitech_receiver")
+        print(f"FAIL runtime {r.host_name} {lang}: test python3 -I imports another logitech_receiver")
         print("\n".join("    " + line for line in probe.stderr.splitlines()[-10:]))
         r.cleanup()
         return False
@@ -247,7 +247,7 @@ def run(host, lang, scenario, theme="dark"):
     if helpers != expected:
         failures.append(f"FOAMY FAIL fake helper processes started: {helpers}, expected {expected}")
     ok = "FOAMY DONE" in log and not failures
-    print(f"{'PASS' if ok else 'FAIL'} runtime {host} {lang} {scenario}: {result}")
+    print(f"{'PASS' if ok else 'FAIL'} runtime {r.host_name} {lang} {scenario}: {result}")
     if not ok:
         print("\n".join("    " + line for line in (failures or log.splitlines()[-40:])))
     r.cleanup()
