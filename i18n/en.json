@@ -77,6 +77,7 @@
   "Unable to close receiver.": "Unable to close receiver.",
   "Device query failed.": "Device query failed.",
   "Device query timed out. Try Refresh.": "Device query timed out. Try Refresh.",
+  "Unable to lock Logitech receiver queries. Try Refresh.": "Unable to lock Logitech receiver queries. Try Refresh.",
   "Device event monitoring unavailable. Periodic refresh is still active.": "Device event monitoring unavailable. Periodic refresh is still active.",
   "Cut": "Cut",
   "Copy": "Copy",
