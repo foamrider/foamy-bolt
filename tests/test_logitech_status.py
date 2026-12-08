@@ -8,7 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, Mock, patch
 from types import SimpleNamespace
 
 
@@ -193,6 +193,36 @@ class ReceiverQueryTest(unittest.TestCase):
 
 
 class QueryLockTest(unittest.TestCase):
+    def setUp(self):
+        info = SimpleNamespace(product_id="C548", path="/dev/fake-receiver")
+        device = SimpleNamespace(name="Test mouse", kind="mouse", ping=lambda: True, battery=lambda: Battery(60))
+        self.receiver = MagicMock()
+        self.receiver.__iter__.return_value = [device]
+        self.enumerate_receivers = Mock(return_value=[info])
+        self.open_receiver = Mock(return_value=self.receiver)
+        self.api = SimpleNamespace(
+            base=SimpleNamespace(receivers=self.enumerate_receivers),
+            receiver=SimpleNamespace(create_receiver=self.open_receiver),
+        )
+
+    def assert_lock_error(self):
+        result = STATUS.snapshot(self.api)
+        self.enumerate_receivers.assert_not_called()
+        self.open_receiver.assert_not_called()
+        self.assertEqual(result["status"], "error")
+        self.assertEqual(result["errors"], ["Unable to lock Logitech receiver queries. Try Refresh."])
+        self.assertEqual(result["receivers"], [])
+        self.assertEqual(result["devices"], [])
+
+    def assert_snapshot_recovers(self):
+        result = STATUS.snapshot(self.api)
+        self.assertEqual((result["status"], result["errors"]), ("ok", []))
+        self.assertEqual(result["receivers"], [{"name": "Bolt Receiver", "productId": "C548"}])
+        self.assertEqual(result["devices"][0]["battery"], 60)
+        self.enumerate_receivers.assert_called_once()
+        self.open_receiver.assert_called_once()
+        self.receiver.close.assert_called_once()
+
     def test_second_process_waits_then_reports_busy(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "foamy-bolt" / "query.lock"
@@ -232,15 +262,25 @@ class QueryLockTest(unittest.TestCase):
         self.assertEqual((result["status"], result["errors"]), ("error", [STATUS.BUSY_ERROR]))
         self.assertEqual(calls, [], "no receiver was read while the lock was held")
 
-    def test_unusable_lock_location_fails_open(self):
-        with tempfile.TemporaryDirectory() as directory:
-            target = Path(directory) / "elsewhere"
-            target.mkdir()
-            (Path(directory) / "foamy-bolt").mkdir()
-            (Path(directory) / "foamy-bolt" / "query.lock").symlink_to(target / "x")
-            with STATUS.query_lock(0.1, Path(directory) / "foamy-bolt" / "query.lock") as locked:
-                self.assertFalse(locked)
-            self.assertFalse((target / "x").exists())
+    def test_unusable_lock_path_blocks_receiver_reads_until_repaired(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"XDG_RUNTIME_DIR": directory}):
+            target = Path(directory) / "outside-lock-directory"
+            lock = Path(directory) / "foamy-bolt" / "query.lock"
+            lock.parent.mkdir()
+            lock.symlink_to(target)
+            self.assert_lock_error()
+            self.assertFalse(target.exists())
+            lock.unlink()
+            self.assert_snapshot_recovers()
+
+    def test_lock_acquisition_error_blocks_receiver_reads_until_next_query(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"XDG_RUNTIME_DIR": directory}):
+            with patch.object(STATUS.fcntl, "flock", side_effect=OSError("private lock details")) as flock:
+                self.assert_lock_error()
+            fd = flock.call_args.args[0]
+            with self.assertRaises(OSError):
+                os.fstat(fd)
+            self.assert_snapshot_recovers()
 
 
 class SolaarApiTest(unittest.TestCase):

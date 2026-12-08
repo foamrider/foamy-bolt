@@ -77,6 +77,7 @@
   "Unable to close receiver.": "Kunne ikke lukke mottakeren.",
   "Device query failed.": "Kunne ikke hente enhetsstatus.",
   "Device query timed out. Try Refresh.": "Enhetsforespørselen tok for lang tid. Prøv Oppdater.",
+  "Unable to lock Logitech receiver queries. Try Refresh.": "Kunne ikke låse spørringer til Logitech-mottakere. Prøv Oppdater.",
   "Device event monitoring unavailable. Periodic refresh is still active.": "Overvåking av enhetshendelser er utilgjengelig. Periodisk oppdatering er fortsatt aktiv.",
   "Cut": "Klipp ut",
   "Copy": "Kopier",

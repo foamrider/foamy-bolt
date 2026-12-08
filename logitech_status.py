@@ -8,9 +8,9 @@ the shell starts once per shell) and a one-shot command for debugging:
 
 Solaar has no stable Python API, so load_api() checks every name this plugin
 uses before it touches hardware and reports what moved instead of failing
-inside a query. Every hardware query, here and in the helper, holds an flock
-in $XDG_RUNTIME_DIR/foamy-bolt so two foamy-bolt processes (two shells, or
-this command next to the shell) never interleave HID++ requests.
+inside a query. Every snapshot holds an flock in $XDG_RUNTIME_DIR/foamy-bolt
+so two foamy-bolt processes (two shells, or this command next to the shell)
+never interleave snapshot HID++ requests.
 """
 
 from __future__ import annotations
@@ -45,6 +45,7 @@ DEVICE_ERROR = "Some device readings are unavailable."
 OPEN_ERROR = "Cannot open receiver. Check Solaar device permissions."
 CLOSE_ERROR = "Unable to close receiver."
 BUSY_ERROR = "Device query timed out. Try Refresh."
+LOCK_ERROR = "Unable to lock Logitech receiver queries. Try Refresh."
 
 
 class SolaarMissing(Exception):
@@ -66,6 +67,10 @@ class SolaarUnsupported(Exception):
 
 class LockTimeout(Exception):
     pass
+
+
+class LockUnavailable(Exception):
+    """The snapshot lock could not be opened or acquired."""
 
 
 def solaar_version() -> str:
@@ -218,18 +223,16 @@ def _open_lock(path: Path) -> int:
 
 @contextmanager
 def query_lock(timeout: float = 10.0, path: Path | None = None):
-    """Serialize HID++ queries across foamy-bolt processes.
+    """Require an exclusive lock before a snapshot can query receivers.
 
-    Advisory and fail-open: if the runtime directory is unusable the query
-    still runs. Solaar's own GUI does not take this lock, and both use
-    Solaar's fixed software ID (0x0B), so replies to the same request sent by
-    both at once are not kept apart.
+    The lock is advisory. Solaar's own GUI does not take it, and both use
+    Solaar's fixed software ID (0x0B), so replies to the same request sent
+    by both at once are not kept apart.
     """
     try:
         fd = _open_lock(path or lock_path())
-    except OSError:
-        yield False
-        return
+    except OSError as error:
+        raise LockUnavailable() from error
     try:
         deadline = time.monotonic() + timeout
         while True:
@@ -240,6 +243,8 @@ def query_lock(timeout: float = 10.0, path: Path | None = None):
                 if time.monotonic() >= deadline:
                     raise LockTimeout() from None
                 time.sleep(0.05)
+            except OSError as error:
+                raise LockUnavailable() from error
         try:
             yield True
         finally:
@@ -332,6 +337,8 @@ def snapshot(api: SimpleNamespace, borrowed: dict | None = None, lock_timeout: f
                 return _snapshot(api, borrowed or {})
         except LockTimeout:
             return payload("error", errors=[BUSY_ERROR])
+        except LockUnavailable:
+            return payload("error", errors=[LOCK_ERROR])
 
 
 def query_status() -> dict[str, Any]:
